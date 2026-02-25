@@ -1,0 +1,5 @@
+version: '3.8'
+services:
+  valentino:
+    image: valentino-test
+    container_name: valentino-container

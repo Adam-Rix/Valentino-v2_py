@@ -1,0 +1,147 @@
+image: python:3.10
+
+default:
+  tags:
+    - common
+
+variables:
+  PIP_CACHE_DIR: #'your data'
+  COLLECTION_DIR: #'your data'
+  TESTS_DIR: #'your data'
+  HOTEL_LOGIN: #'your data'
+  HOTEL_PASSWORD: #'your data'
+  PATH_TO_COOKIES: #'your data'
+  OLD_DOMAIN: #'your data'
+  NEW_DOMAIN: #'your data'
+
+stages:
+#  - test
+  - check
+  - deploy
+
+cache:
+  key: "$CI_JOB_NAME"
+  paths:
+    - .cache/pip
+
+################################## TEST & VALIDATE ##################################
+
+#test:
+#  stage: test
+#  script:
+#    - pytest -qs || [[ $? == 5 ]] # auto_pass
+#  artifacts:
+#    when: on_failure
+#    paths:
+#      - .pytest_cache
+#    expire_in: 2 min
+
+cookies_update_and_contract_validator:
+  stage: check
+
+  variables:
+    IGNORE_PATTERNS: |-
+      .*❌? ?\d+ example of response$
+      .*❌? ?request body is None$
+    ALERT_PATTERNS: |-
+      .*❌? ?No response received\..*
+      .*❌? ?Method mismatch:.*
+      .*❌? ?Status code mismatch:.*
+      .*❌? ?Type mismatch at.*
+      .*❌? ?Missing key at.*
+      .*❌? ?Type mismatch at.*
+      .*❌? ?items at .+ is EMPTY.*
+  dependencies: []
+  before_script:
+    - wget -q -O - https://dl.google.com/linux/linux_signing_key.pub | apt-key add -
+    - echo "deb [arch=amd64] http://dl.google.com/linux/chrome/deb/ stable main" > /etc/apt/sources.list.d/google-chrome.list
+    - apt-get update
+    - apt-get install -y google-chrome-stable unzip wget
+    - DRIVER_VERSION=$(curl -s "https://googlechromelabs.github.io/chrome-for-testing/last-known-good-versions-with-downloads.json" | python3 -c "import sys, json; print(json.load(sys.stdin)['channels']['Stable']['version'])")
+    - wget -q "https://edgedl.me.gvt1.com/edgedl/chrome/chrome-for-testing/$DRIVER_VERSION/linux64/chromedriver-linux64.zip"
+    - unzip chromedriver-linux64.zip
+    - mv chromedriver-linux64/chromedriver /usr/local/bin/chromedriver
+    - chmod +x /usr/local/bin/chromedriver
+    - python3 -m pip install --upgrade pip
+    - pip install --cache-dir=$PIP_CACHE_DIR -r requirements.txt
+    - echo '{}' > $PATH_TO_COOKIES
+
+  script:
+    - pytest -qs || [[ $? == 5 ]] # auto_pass
+
+    - echo "🚀 By order of General Havs, an inspection of the collections in $COLLECTION_DIR 🚀"
+    - pytest -s $COLLECTION_DIR/Valentino_v1_0.py |& tee tests.log
+#    - ls -lh tests.log && tail -n 20 tests.log
+
+################################## CHECK ##################################
+
+    - export LC_ALL=C.UTF-8 # convert ❌ to UTF-8
+
+    - echo "$ALERT_PATTERNS" > alert_patterns.txt
+    - echo "$IGNORE_PATTERNS" > ignore_patterns.txt
+
+    - echo "——— ——— ——— DEBUG ——— ——— ———"
+    #    - head -n 5 tests.log | od -c
+
+    #    - echo "=== Content of tests.log ==="
+    #    - cat tests.log
+
+    - grep -nE -f alert_patterns.txt tests.log > tmp_alerts.log || true # add all alerts to the .log
+    - grep -vE -f ignore_patterns.txt tmp_alerts.log > matches.log || true # delete ignores from the .log
+
+    #    - echo "=== Content of tmp_alerts.log ==="
+    #    - cat tmp_alerts.log
+
+    #    - echo "=== Content of matches.log ==="
+    #    - cat matches.log
+    #    - wc -l matches.log
+
+    - |
+      if [ -s matches.log ]; then
+        echo "⚠️  Critical Errors are found:"
+        cat matches.log
+        exit 1 
+      else
+        echo "✅ Critical Errors are not found"
+      fi
+
+  artifacts:
+    paths:
+    - tests.log
+    - $PATH_TO_COOKIES
+    - .pytest_cache
+    expire_in: 14 days
+
+################################## DEPLOY_RELIZ ##################################
+
+deploy_reliz:
+  stage: deploy
+  image: alpine:latest
+#  needs:
+#    - job: test
+  rules:
+    - if: '$CI_COMMIT_BRANCH == "reliz"'
+  before_script:
+    - apk add --no-cache openssh
+    - echo "$SSH_PRIVATE_KEY" | tr -d '\r' > /tmp/id_rsa
+    - chmod 600 /tmp/id_rsa
+    - echo "$SSH_HOST_KEY" >> /etc/ssh/ssh_known_hosts
+    - echo -e "Host *\n\tStrictHostKeyChecking no\n" >> ~/.ssh/config
+
+#  dependencies:
+#    - test
+
+  script:
+    - >
+      ssh -i /tmp/id_rsa $SSH_USER@$SSH_HOST <<'CMD'
+      set -e
+      cd /opt/valentino_v1
+      git pull origin reliz
+      /usr/bin/pip install -r requirements.txt --upgrade
+      sudo systemctl restart valentino.service
+      CMD
+      rm -f /tmp/id_rsa
+
+  environment:
+    name: reliz
+    url: #'your data'
